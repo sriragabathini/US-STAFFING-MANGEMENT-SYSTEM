@@ -1,0 +1,570 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  PROJECT_MANAGER
+  SALESPERSON
+  VENDOR
+}
+
+enum EntityStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  TERMINATED
+  COMPLETED
+  ARCHIVED
+}
+
+enum CommissionType {
+  FLAT_ONE_TIME
+  MONTHLY
+  HOURLY
+  PERCENT_MARKUP
+}
+
+enum Currency {
+  USD
+  INR
+}
+
+enum PaymentMode {
+  ACH
+  WIRE
+  CHECK
+  ZELLE
+  OTHER
+}
+
+enum InvoiceSchedule {
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  CUSTOM
+}
+
+enum DocumentType {
+  CLIENT_MSA
+  CLIENT_SOW
+  CONSULTANT_NDA
+  CONSULTANT_OFFER_LETTER
+  VENDOR_CONTRACT
+  COMMISSION_AGREEMENT
+  MISCELLANEOUS
+}
+
+enum PayTarget {
+  CONSULTANT
+  DOWNSTREAM_VENDOR
+}
+
+// ─── Self Entity (Tenant Root) ───────────────────────────────────────────────
+
+model SelfEntity {
+  id                   String       @id @default(cuid())
+  companyName          String
+  registeredAddress    String
+  communicationAddress String?
+  phoneNumbers         String[]
+  einNumber            String       // encrypted at application layer
+  bankName             String
+  bankAccountNumber    String       // encrypted
+  routingNumber        String       // encrypted
+  bankAddress          String?
+  swiftCode            String?
+  iban                 String?
+  status               EntityStatus @default(ACTIVE)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  userRoles    UserSelfEntityRole[]
+  clients      Client[]
+  vendors      Vendor[]
+  consultants  Consultant[]
+  salespeople  Salesperson[]
+  projects     Project[]
+  templates    ProjectTemplate[]
+  auditLogs    AuditLog[]
+
+  @@map("self_entities")
+}
+
+// ─── Users & RBAC ────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  vendorId     String?
+
+  vendor          Vendor?                @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  entityRoles     UserSelfEntityRole[]
+  refreshTokens   RefreshToken[]
+  uploadedDocs    DocumentVersion[]
+  statusChanges   ProjectStatusHistory[]
+  auditLogs       AuditLog[]
+  approvedTimesheets Timesheet[] @relation("TimesheetApprover")
+  consultantDocs  ConsultantDocument[]
+  notifications   Notification[]
+
+  @@map("users")
+}
+
+model UserSelfEntityRole {
+  id           String   @id @default(cuid())
+  userId       String
+  selfEntityId String
+  role         UserRole
+  createdAt    DateTime @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  selfEntity SelfEntity @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, selfEntityId, role])
+  @@index([selfEntityId])
+  @@map("user_self_entity_roles")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// ─── External Entities ───────────────────────────────────────────────────────
+
+model Client {
+  id                   String       @id @default(cuid())
+  selfEntityId         String
+  legalName            String
+  shortName            String?
+  registeredAddress    String?
+  communicationAddress String?
+  contactNames         String[]
+  emailAddresses       String[]
+  phoneNumbers         String[]
+  status               EntityStatus @default(ACTIVE)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  selfEntity SelfEntity @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  projects   Project[]
+
+  @@index([selfEntityId])
+  @@index([selfEntityId, legalName])
+  @@map("clients")
+}
+
+model Vendor {
+  id                   String       @id @default(cuid())
+  selfEntityId         String
+  legalName            String
+  shortName            String?
+  registeredAddress    String?
+  communicationAddress String?
+  contactNames         String[]
+  emailAddresses       String[]
+  phoneNumbers         String[]
+  status               EntityStatus @default(ACTIVE)
+  email                String?      @unique
+  passwordHash         String?
+  lastLogin            DateTime?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  selfEntity          SelfEntity @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  upstreamProjects    Project[]  @relation("UpstreamVendor")
+  downstreamProjects  Project[]  @relation("DownstreamVendor")
+  users               User[]
+  consultants         Consultant[]
+  invoices            VendorInvoice[]
+
+  @@index([selfEntityId])
+  @@index([selfEntityId, legalName])
+  @@map("vendors")
+}
+
+model Consultant {
+  id            String       @id @default(cuid())
+  selfEntityId  String
+  vendorId      String?
+  fullName      String
+  shortName     String?
+  visaStatus    String?
+  address       String?
+  personalEmail String?
+  mobileNumber  String?
+  status        EntityStatus @default(ACTIVE)
+  email         String?      @unique
+  passwordHash  String?
+  lastLogin     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  selfEntity SelfEntity           @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  vendor     Vendor?              @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  projects   Project[]
+  timesheets Timesheet[]
+  documents  ConsultantDocument[]
+
+  @@index([selfEntityId])
+  @@index([selfEntityId, fullName])
+  @@map("consultants")
+}
+
+model Salesperson {
+  id            String       @id @default(cuid())
+  selfEntityId  String
+  fullName      String
+  shortName     String?
+  visaStatus    String?
+  address       String?
+  personalEmail String?
+  mobileNumber  String?
+  status        EntityStatus @default(ACTIVE)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  selfEntity       SelfEntity            @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  projectLinks     ProjectSalesperson[]
+  commissionRules  CommissionRule[]
+
+  @@index([selfEntityId])
+  @@index([selfEntityId, fullName])
+  @@map("salespeople")
+}
+
+// ─── Projects ────────────────────────────────────────────────────────────────
+
+model Project {
+  id                  String          @id @default(cuid())
+  selfEntityId        String
+  templateId          String?
+  name                String
+  clientId            String
+  consultantId        String
+  upstreamVendorId    String?
+  downstreamVendorId  String?
+  status              ProjectStatus   @default(DRAFT)
+  startDate           DateTime?
+  invoiceSchedule     InvoiceSchedule @default(MONTHLY)
+  paymentTerms        String?
+  paymentMode         PaymentMode     @default(ACH)
+  clientRatePerHour   Decimal         @db.Decimal(10, 2)
+  payRatePerHour      Decimal         @db.Decimal(10, 2)
+  payTarget           PayTarget       @default(CONSULTANT)
+  invoiceEmail        String?
+  currency            Currency        @default(USD)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  selfEntity        SelfEntity             @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  template          ProjectTemplate?       @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  client            Client                 @relation(fields: [clientId], references: [id])
+  consultant        Consultant             @relation(fields: [consultantId], references: [id])
+  upstreamVendor    Vendor?                @relation("UpstreamVendor", fields: [upstreamVendorId], references: [id])
+  downstreamVendor  Vendor?                @relation("DownstreamVendor", fields: [downstreamVendorId], references: [id])
+  salespeople       ProjectSalesperson[]
+  commissionRules   CommissionRule[]
+  documents         ProjectDocument[]
+  statusHistory     ProjectStatusHistory[]
+  timesheets        Timesheet[]
+  invoices          Invoice[]
+
+  @@index([selfEntityId])
+  @@index([selfEntityId, status])
+  @@map("projects")
+}
+
+model ProjectSalesperson {
+  id            String @id @default(cuid())
+  projectId     String
+  salespersonId String
+
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  salesperson Salesperson @relation(fields: [salespersonId], references: [id])
+
+  @@unique([projectId, salespersonId])
+  @@map("project_salespeople")
+}
+
+model ProjectStatusHistory {
+  id         String         @id @default(cuid())
+  projectId  String
+  fromStatus ProjectStatus?
+  toStatus   ProjectStatus
+  changedBy  String
+  reason     String?
+  createdAt  DateTime       @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [changedBy], references: [id])
+
+  @@index([projectId])
+  @@map("project_status_history")
+}
+
+// ─── Commissions ─────────────────────────────────────────────────────────────
+
+model CommissionRule {
+  id            String         @id @default(cuid())
+  projectId     String
+  salespersonId String
+  type          CommissionType
+  currency      Currency       @default(USD)
+  amount        Decimal?       @db.Decimal(12, 2)
+  percent       Decimal?       @db.Decimal(5, 2)
+  effectiveFrom DateTime?
+  effectiveTo   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  salesperson Salesperson @relation(fields: [salespersonId], references: [id])
+
+  @@index([projectId])
+  @@index([salespersonId])
+  @@map("commission_rules")
+}
+
+// ─── Documents ───────────────────────────────────────────────────────────────
+
+model ProjectDocument {
+  id           String       @id @default(cuid())
+  projectId    String
+  documentType DocumentType
+  title        String
+  isRequired   Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  project  Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  versions DocumentVersion[]
+
+  @@index([projectId])
+  @@map("project_documents")
+}
+
+model DocumentVersion {
+  id           String   @id @default(cuid())
+  documentId   String
+  version      Int
+  fileName     String
+  fileSize     Int
+  mimeType     String
+  s3Key        String
+  uploadedById String
+  createdAt    DateTime @default(now())
+
+  document   ProjectDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedBy User            @relation(fields: [uploadedById], references: [id])
+
+  @@unique([documentId, version])
+  @@map("document_versions")
+}
+
+// ─── Templates ───────────────────────────────────────────────────────────────
+
+model ProjectTemplate {
+  id                String          @id @default(cuid())
+  selfEntityId      String
+  name              String
+  description       String?
+  invoiceSchedule   InvoiceSchedule @default(MONTHLY)
+  paymentTerms      String?
+  paymentMode       PaymentMode     @default(ACH)
+  defaultClientRate Decimal?        @db.Decimal(10, 2)
+  defaultPayRate    Decimal?        @db.Decimal(10, 2)
+  currency          Currency        @default(USD)
+  markupTarget      Decimal?        @db.Decimal(5, 2)
+  isActive          Boolean         @default(true)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  selfEntity        SelfEntity                 @relation(fields: [selfEntityId], references: [id], onDelete: Cascade)
+  projects          Project[]
+  commissionDefaults TemplateCommissionDefault[]
+  requiredDocuments  TemplateRequiredDocument[]
+
+  @@index([selfEntityId])
+  @@map("project_templates")
+}
+
+model TemplateCommissionDefault {
+  id         String         @id @default(cuid())
+  templateId String
+  type       CommissionType
+  currency   Currency       @default(USD)
+  amount     Decimal?       @db.Decimal(12, 2)
+  percent    Decimal?       @db.Decimal(5, 2)
+
+  template ProjectTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@map("template_commission_defaults")
+}
+
+model TemplateRequiredDocument {
+  id           String       @id @default(cuid())
+  templateId   String
+  documentType DocumentType
+
+  template ProjectTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@unique([templateId, documentType])
+  @@map("template_required_documents")
+}
+
+// ─── Audit ───────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  selfEntityId String?
+  userId       String?
+  action       String
+  resource     String
+  resourceId   String?
+  metadata     Json?
+  ipAddress    String?
+  createdAt    DateTime @default(now())
+
+  selfEntity SelfEntity? @relation(fields: [selfEntityId], references: [id], onDelete: SetNull)
+  user       User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([selfEntityId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ─── Timesheets ──────────────────────────────────────────────────────────────
+
+model Timesheet {
+  id              String      @id @default(cuid())
+  projectId       String
+  consultantId    String
+  hoursWorked     Decimal     @db.Decimal(6, 2)
+  weekEndingDate  DateTime
+  status          String      @default("DRAFT") // DRAFT, SUBMITTED, APPROVED, REJECTED
+  approvedBy      String?
+  approvedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  consultant      Consultant  @relation(fields: [consultantId], references: [id], onDelete: Cascade)
+  approver        User?       @relation("TimesheetApprover", fields: [approvedBy], references: [id], onDelete: SetNull)
+  invoice         Invoice?
+
+  @@index([projectId])
+  @@index([consultantId])
+  @@map("timesheets")
+}
+
+// ─── Invoices ────────────────────────────────────────────────────────────────
+
+model Invoice {
+  id            String      @id @default(cuid())
+  projectId     String
+  timesheetId   String?     @unique
+  invoiceNumber String
+  amount        Decimal     @db.Decimal(12, 2)
+  currency      Currency    @default(USD)
+  issueDate     DateTime
+  dueDate       DateTime
+  status        String      @default("UNPAID") // UNPAID, PAID, VOID
+  paidAt        DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  timesheet     Timesheet?  @relation(fields: [timesheetId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@map("invoices")
+}
+
+model ConsultantDocument {
+  id           String       @id @default(cuid())
+  consultantId String
+  documentType String       // RESUME, PASSPORT, VISA, NDA, OFFER_LETTER, MSA, INSURANCE
+  title        String
+  fileName     String
+  fileSize     Int
+  mimeType     String
+  s3Key        String
+  uploadedById String
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  consultant   Consultant   @relation(fields: [consultantId], references: [id], onDelete: Cascade)
+  uploadedBy   User         @relation(fields: [uploadedById], references: [id])
+
+  @@index([consultantId])
+  @@map("consultant_documents")
+}
+
+model VendorInvoice {
+  id            String      @id @default(cuid())
+  vendorId      String
+  projectId     String
+  timesheetId   String?     @unique
+  invoiceNumber String
+  amount        Decimal     @db.Decimal(12, 2)
+  currency      Currency    @default(USD)
+  issueDate     DateTime
+  dueDate       DateTime
+  status        String      @default("UNPAID") // UNPAID, PAID, VOID
+  paidAt        DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  vendor        Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  timesheet     Timesheet?  @relation(fields: [timesheetId], references: [id], onDelete: SetNull)
+
+  @@index([vendorId])
+  @@index([projectId])
+  @@map("vendor_invoices")
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  userId      String
+  title       String
+  message     String
+  isRead      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("notifications")
+}
